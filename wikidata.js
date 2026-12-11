@@ -51,16 +51,17 @@ export async function importWikidata(env){
   if(!r.ok){await status(offset,0,"http_"+r.status);return 0;}
   const data=await r.json(),rows=data.results?.bindings;
   if(!Array.isArray(rows)){await status(offset,0,"invalid_response");return 0;}
-  const [base,drafts]=await Promise.all([db.prepare("SELECT question FROM questions WHERE category=?").bind(t.category).all(),db.prepare("SELECT question FROM ai_drafts WHERE category=?").bind(t.category).all()]);
-  const seen=new Set([...base.results,...drafts.results].map(x=>norm(x.question)));
+  const base=(await db.prepare("SELECT question FROM questions WHERE category=?").bind(t.category).all()).results;
+  const seen=new Set(base.map(x=>norm(x.question)));
   const records=convertRows(rows,t).filter(x=>{const n=norm(x.question);if(seen.has(n))return false;seen.add(n);return true;});
   let changes=0;
   if(records.length){
-   const statements=records.flatMap(x=>[
-    db.prepare("INSERT OR IGNORE INTO ai_drafts(id,category,difficulty,question,answers,wrong,created_at,approved) VALUES(?,?,?,?,?,?,?,1)").bind(x.id,x.category,x.difficulty,x.question,x.answers,"[]",stamp),
-    db.prepare("INSERT OR IGNORE INTO question_sources(draft_id,source_url,property_id,retrieved_at) SELECT id,?,?,? FROM ai_drafts WHERE id=?").bind(x.source_url,x.property,stamp,x.id)
+   const payload=JSON.stringify(records);
+   const done=await db.batch([
+    db.prepare("INSERT OR IGNORE INTO ai_drafts(id,category,difficulty,question,answers,wrong,created_at,approved) SELECT json_extract(value,'$.id'),json_extract(value,'$.category'),json_extract(value,'$.difficulty'),json_extract(value,'$.question'),json_extract(value,'$.answers'),'[]',?,1 FROM json_each(?)").bind(stamp,payload),
+    db.prepare("INSERT OR IGNORE INTO question_sources(draft_id,source_url,property_id,retrieved_at) SELECT d.id,json_extract(j.value,'$.source_url'),json_extract(j.value,'$.property'),? FROM json_each(?) j JOIN ai_drafts d ON d.id=json_extract(j.value,'$.id')").bind(stamp,payload)
    ]);
-   const done=await db.batch(statements);changes=done.filter((_,i)=>i%2===0).reduce((n,x)=>n+(x.meta?.changes||0),0);
+   changes=done[0].meta?.changes||0;
   }
   // Ukrainian labels may be absent; always advance the bounded page. Periodically cycle over the data.
   await status(offset>=t.maxOffset?0:offset+BATCH,changes,"ok");
