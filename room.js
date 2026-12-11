@@ -1,4 +1,5 @@
-import {judge,exact,initAI} from "./ai.js";
+import {judge,exact} from "./ai.js";
+import {reservePack,validProfile} from "./bank.js";
 const pick=a=>a[Math.floor(Math.random()*a.length)];
 const shuffle=a=>[...a].map(x=>[Math.random(),x]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
 const json=(x,status=200)=>Response.json(x,{status,headers:{"Cache-Control":"no-store"}});
@@ -29,7 +30,7 @@ export class GameRoom {
  if(this.s.phase!=="lobby")return json({error:"game_started"},409);
  if(this.s.players.length>=4)return json({error:"room_full"},409);
  let id=crypto.randomUUID(),token=crypto.randomUUID()+crypto.randomUUID();
- this.s.players.push({id,token,name,type:"human",score:0});this.s.host||=id;await this.commit();return json({code:this.s.code,token,id});
+ this.s.players.push({id,token,name,profile:validProfile(b.profile)?b.profile:id,type:"human",score:0});this.s.host||=id;await this.commit();return json({code:this.s.code,token,id});
  }
  snapshot(id){
  let s=this.s,p=this.player(id);if(!s||!p)return null;
@@ -51,7 +52,7 @@ export class GameRoom {
  if(this.s.deadline<=Date.now()||(this.s.botAt&&this.s.botAt<=Date.now())){await this.advance();if(!this.s)return;}
  if(b.phase!==this.s.phase||(!["wager","final"].includes(b.type)&&b.rev!==this.s.rev)){this.send(ws,{type:"state",state:this.snapshot(id)});return;}
  await this.action(id,b);
- }catch(e){console.error("Room",String(e));this.send(ws,{type:"error",error:"action_failed"});}
+ }catch(e){console.error("Room",String(e));this.send(ws,{type:"error",error:["bank_not_ready","bank_busy"].includes(e?.message)?e.message:"action_failed"});}
  });}
  webSocketClose(ws){try{ws.close(1000,"Closed")}catch{}}
  webSocketError(ws){try{ws.close(1011,"Error")}catch{}}
@@ -61,22 +62,7 @@ export class GameRoom {
  let s=this.s,humans=s.players.filter(p=>p.type==="human"),bots=Math.max(0,Math.min(4-humans.length,Math.floor(Number(b.bots)||0)));
  if(humans.length+bots<2)throw Error("At least two players");
  let rounds=b.rounds===2?2:1,difficulty=["easy","medium","hard","mixed"].includes(b.difficulty)?b.difficulty:"medium",botLevel=Object.hasOwn(odds,b.botLevel)?b.botLevel:"medium";
- await initAI(this.env.DB);
- let base=await this.env.DB.prepare("SELECT id,category,difficulty,question,answers,is_final FROM questions WHERE active=1").all();
- let drafts=await this.env.DB.prepare("SELECT id,category,difficulty,question,answers,wrong,0 AS is_final FROM ai_drafts WHERE approved=1 LIMIT 5000").all();
- let all=[...base.results,...drafts.results.map(x=>({...x,id:"ai-"+x.id}))];
- function plan(exclude){
- let pool=all.filter(q=>!exclude.has(q.id)),groups=[];
- for(let cat of shuffle([...new Set(pool.filter(q=>!q.is_final).map(q=>q.category))])){
- let qs=pool.filter(q=>!q.is_final&&q.category===cat),chosen=[];
- if(difficulty==="mixed"){for(let d of [0,0,1,2,2]){let x=pick(qs.filter(q=>q.difficulty===d&&!chosen.some(y=>y.id===q.id)));if(x)chosen.push(x);}}
- else chosen=shuffle(qs.filter(q=>q.difficulty===["easy","medium","hard"].indexOf(difficulty))).slice(0,5);
- if(chosen.length===5)groups.push({category:cat,tiles:chosen});
- }
- let final=pick(pool.filter(q=>q.is_final));return groups.length>=rounds*5&&final?{groups:groups.slice(0,rounds*5),final}:null;
- }
- let pack=plan(new Set(s.history)),reset=!pack;if(!pack)pack=plan(new Set());if(!pack)throw Error("Not enough questions");
- if(reset)s.history=[];s.historyReset=reset;s.players=humans.map(p=>({...p,score:0}));for(let i=0;i<bots;i++)s.players.push({id:"bot-"+i,name:["Професор","Софія","Нейрон"][i],type:"bot",score:0});
+ let pack=await reservePack(this.env,{profiles:humans.map(p=>validProfile(p.profile)?p.profile:p.id),rounds,difficulty});s.historyReset=false;s.players=humans.map(p=>({...p,score:0}));for(let i=0;i<bots;i++)s.players.push({id:"bot-"+i,name:["Професор","Софія","Нейрон"][i],type:"bot",score:0});
  Object.assign(s,{rounds,difficulty,botLevel,plan:pack.groups,final:pack.final,round:0,chooser:s.host,active:null,q:null,feedback:null,wagers:{},finalAnswers:{},blocked:[]});this.board();
  }
  board(){let s=this.s;s.board=s.plan.slice(s.round*5,s.round*5+5).map(c=>({category:c.category,tiles:c.tiles.map((q,i)=>({...q,value:(i+1)*100*(s.round+1),used:false}))}));this.boardTurn();}
