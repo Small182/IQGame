@@ -1,7 +1,7 @@
 import {reservePack,bankStatus,initBank} from "./bank.js";
 import {importWikidata,wikiStatus} from "./wikidata.js";
 import {GameRoom} from "./room.js";
-import {generateDrafts,aiStatus,initAI} from "./ai.js";
+import {generateDrafts,reviewDrafts,aiStatus,initAI} from "./ai.js";
 export {GameRoom};
 // Immutable initial bank from migrations/0001_initial.sql. Only used if the table is absent.
 const initialStatements=[
@@ -43,19 +43,20 @@ export default {
    try{await ensureSchema(env.DB);const text=await request.text();if(text.length>2000)return json({error:"too_large"},413);return json(await reservePack(env,JSON.parse(text)));}
    catch(e){const code=e?.message;if(["bank_not_ready","bank_busy","invalid_profiles","invalid_difficulty"].includes(code))return json({error:code},code.startsWith("invalid")?400:409);console.error("Match bank",String(e));return json({error:"database_unavailable"},503);}
   }
-  if(!["/api/health","/api/questions","/api/ai/status","/api/wiki/status","/api/bank/status"].includes(url.pathname)) return json({error:"not_found"},404);
+  if(!["/api/health","/api/questions","/api/ai/status","/api/wiki/status","/api/bank/status","/api/bank/jobs"].includes(url.pathname)) return json({error:"not_found"},404);
   if(request.method!=="GET")return json({error:"method_not_allowed"},405);
   if(!env.DB || typeof env.DB.prepare!=="function")return json({error:"database_binding_missing"},503);
   try{
    await ensureSchema(env.DB);
-   if(url.pathname==="/api/bank/status")return json(await bankStatus(env));
+   if(url.pathname==="/api/bank/jobs")return json(await jobStatus(env.DB));
+   if(url.pathname==="/api/bank/status")return json({...await bankStatus(env),jobs:await jobStatus(env.DB)});
    if(url.pathname==="/api/ai/status")return json(await aiStatus(env));
    if(url.pathname==="/api/wiki/status")return json(await wikiStatus(env));
    if(url.pathname==="/api/health"){
     await initBank(env.DB);
     const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM questions WHERE active=1").first();
     const stats=await aiStatus(env);
-    return json({status:count.count>0?"ok":"empty",version:"0.3.1",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
+    return json({status:count.count>0?"ok":"empty",version:"0.3.2",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
    }
    await initAI(env.DB);
    const [base,extra]=await Promise.all([
@@ -75,11 +76,8 @@ export default {
    return json({version:1,raw,finals},200,"public, max-age=300");
   }catch(err){const message=String(err);console.error("IQGame database unavailable",message);if(/no such table:\s*(?:main\.)?questions/i.test(message))return json({error:"database_schema_missing"},503);return json({error:"database_unavailable"},503);}
  },
- async scheduled(event,env,ctx){ctx.waitUntil((async()=>{try{await ensureSchema(env.DB);await initBank(env.DB);if(event.cron==="0 * * * *"){await generateDrafts(env);}else{
- const n=await env.DB.prepare("SELECT COUNT(*) AS count FROM quiz_pool").first();
- const minute=new Date(event.scheduledTime).getUTCMinutes();
- if(n.count<4950||minute===15||minute===45)await importWikidata(env);
- }}catch(e){console.error("Draft generation",String(e));}})());}
+ async scheduled(event,env,ctx){ctx.waitUntil(runScheduled(event,env));}
+
 };
 
 async function routeRoom(request,env,url){
@@ -94,4 +92,30 @@ async function routeRoom(request,env,url){
  const match=url.pathname.match(/^\/api\/rooms\/([A-F0-9]{8})\/(join|socket)$/);
  if(!match)return json({error:"not_found"},404);
  return env.ROOMS.get(env.ROOMS.idFromName(match[1])).fetch(request);
+}
+
+async function initJobs(db){
+ await db.prepare("CREATE TABLE IF NOT EXISTS bank_jobs(job TEXT PRIMARY KEY,started_at TEXT NOT NULL,finished_at TEXT,status TEXT NOT NULL,added INTEGER NOT NULL DEFAULT 0,detail TEXT NOT NULL DEFAULT '')").run();
+}
+async function jobStatus(db){
+ await initJobs(db);
+ return (await db.prepare("SELECT job,started_at,finished_at,status,added,detail FROM bank_jobs ORDER BY job").all()).results;
+}
+async function runScheduled(event,env){
+ const db=env.DB,job=event.cron==="0 * * * *"?"generate":event.cron==="7,37 * * * *"?"review":"wikidata";
+ const started=new Date().toISOString();
+ await initJobs(db);
+ await db.prepare("INSERT INTO bank_jobs(job,started_at,status,added,detail) VALUES(?,?,'running',0,'') ON CONFLICT(job) DO UPDATE SET started_at=excluded.started_at,finished_at=NULL,status='running',added=0,detail=''").bind(job,started).run();
+ let result={status:"ok",added:0};
+ try{
+  await ensureSchema(db);await initAI(db);
+  if(job==="generate"){const drafts=await generateDrafts(env);result={status:drafts?"drafts_created":"no_new_drafts",added:0,drafts};}
+  else if(job==="review"){const review=await reviewDrafts(env);result={status:review.status,added:review.approved};}
+  else{
+   const n=await db.prepare("SELECT (SELECT COUNT(*) FROM questions WHERE active=1)+(SELECT COUNT(*) FROM ai_drafts WHERE approved=1) AS count").first();
+   const minute=new Date(event.scheduledTime).getUTCMinutes();
+   if(n.count<4950||minute===15||minute===45)result=await importWikidata(env);else result={status:"target_reached",added:0};
+  }
+ }catch(e){const msg=String(e);console.error("Bank job "+job,msg);result={status:"error",added:0,reason:/quota|limit|exceed/i.test(msg)?"resource_limit":/D1|SQL/i.test(msg)?"database_error":"job_error"};}
+ await db.prepare("UPDATE bank_jobs SET finished_at=?,status=?,added=?,detail=? WHERE job=? AND started_at=?").bind(new Date().toISOString(),result.status,result.added||0,JSON.stringify(result),job,started).run();
 }
