@@ -1,3 +1,6 @@
+import {GameRoom} from "./room.js";
+import {generateDrafts,aiStatus} from "./ai.js";
+export {GameRoom};
 // Immutable initial bank from migrations/0001_initial.sql. Only used if the table is absent.
 const initialStatements=[
   "CREATE TABLE IF NOT EXISTS questions (\n id TEXT PRIMARY KEY, category TEXT NOT NULL, position INTEGER NOT NULL,\n difficulty INTEGER NOT NULL CHECK(difficulty BETWEEN 0 AND 2),\n question TEXT NOT NULL, answers TEXT NOT NULL,\n is_final INTEGER NOT NULL CHECK(is_final IN (0,1)),\n active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))\n)",
@@ -31,14 +34,16 @@ export default {
  async fetch(request,env){
   const url=new URL(request.url);
   if(!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
-  if(!["/api/health","/api/questions"].includes(url.pathname)) return json({error:"not_found"},404);
+  if(url.pathname.startsWith("/api/rooms/"))return routeRoom(request,env,url);
+  if(!["/api/health","/api/questions","/api/ai/status"].includes(url.pathname)) return json({error:"not_found"},404);
   if(request.method!=="GET")return json({error:"method_not_allowed"},405);
   if(!env.DB || typeof env.DB.prepare!=="function")return json({error:"database_binding_missing"},503);
   try{
    await ensureSchema(env.DB);
+   if(url.pathname==="/api/ai/status")return json(await aiStatus(env));
    if(url.pathname==="/api/health"){
     const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM questions WHERE active=1").first();
-    return json({status:count.count>0?"ok":"empty",version:"0.1.1",questions:count.count},count.count>0?200:503);
+    return json({status:count.count>0?"ok":"empty",version:"0.2.0",questions:count.count,multiplayer:!!env.ROOMS,ai:!!env.AI},count.count>0?200:503);
    }
    const {results}=await env.DB.prepare("SELECT category, position, question, answers, is_final FROM questions WHERE active=1 ORDER BY is_final, category, position, id LIMIT 2000").all();
    const grouped=new Map(),finals=[];
@@ -52,5 +57,20 @@ export default {
    if(Object.keys(raw).length<10||!finals.length)return json({error:"bank_not_ready"},503);
    return json({version:1,raw,finals},200,"public, max-age=300");
   }catch(err){const message=String(err);console.error("IQGame database unavailable",message);if(/no such table:\s*(?:main\.)?questions/i.test(message))return json({error:"database_schema_missing"},503);return json({error:"database_unavailable"},503);}
- }
+ },
+ async scheduled(event,env,ctx){ctx.waitUntil((async()=>{try{await ensureSchema(env.DB);await generateDrafts(env);}catch(e){console.error("Draft generation",String(e));}})());}
 };
+
+async function routeRoom(request,env,url){
+ if(!env.ROOMS)return json({error:"rooms_binding_missing"},503);
+ const origin=request.headers.get("Origin");if(origin&&origin!==url.origin)return json({error:"origin_not_allowed"},403);
+ if(url.pathname==="/api/rooms/create"){
+  if(request.method!=="POST")return json({error:"method_not_allowed"},405);
+  const code=crypto.randomUUID().replace(/-/g,"").slice(0,8).toUpperCase();
+  url.pathname="/api/rooms/"+code+"/create";
+  return env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(new Request(url,request));
+ }
+ const match=url.pathname.match(/^\/api\/rooms\/([A-F0-9]{8})\/(join|socket)$/);
+ if(!match)return json({error:"not_found"},404);
+ return env.ROOMS.get(env.ROOMS.idFromName(match[1])).fetch(request);
+}
