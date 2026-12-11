@@ -1,3 +1,4 @@
+import {reservePack,bankStatus} from "./bank.js";
 import {importWikidata,wikiStatus} from "./wikidata.js";
 import {GameRoom} from "./room.js";
 import {generateDrafts,aiStatus,initAI} from "./ai.js";
@@ -36,17 +37,24 @@ export default {
   const url=new URL(request.url);
   if(!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
   if(url.pathname.startsWith("/api/rooms/"))return routeRoom(request,env,url);
-  if(!["/api/health","/api/questions","/api/ai/status","/api/wiki/status"].includes(url.pathname)) return json({error:"not_found"},404);
+  if(url.pathname==="/api/bank/match"){
+   if(request.method!=="POST")return json({error:"method_not_allowed"},405);
+   if(request.headers.get("Origin")&&request.headers.get("Origin")!==url.origin)return json({error:"origin_not_allowed"},403);
+   try{await ensureSchema(env.DB);const text=await request.text();if(text.length>2000)return json({error:"too_large"},413);return json(await reservePack(env,JSON.parse(text)));}
+   catch(e){const code=e?.message;if(["bank_not_ready","bank_busy","invalid_profiles","invalid_difficulty"].includes(code))return json({error:code},code.startsWith("invalid")?400:409);console.error("Match bank",String(e));return json({error:"database_unavailable"},503);}
+  }
+  if(!["/api/health","/api/questions","/api/ai/status","/api/wiki/status","/api/bank/status"].includes(url.pathname)) return json({error:"not_found"},404);
   if(request.method!=="GET")return json({error:"method_not_allowed"},405);
   if(!env.DB || typeof env.DB.prepare!=="function")return json({error:"database_binding_missing"},503);
   try{
    await ensureSchema(env.DB);
+   if(url.pathname==="/api/bank/status")return json(await bankStatus(env));
    if(url.pathname==="/api/ai/status")return json(await aiStatus(env));
    if(url.pathname==="/api/wiki/status")return json(await wikiStatus(env));
    if(url.pathname==="/api/health"){
     const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM questions WHERE active=1").first();
     const stats=await aiStatus(env);
-    return json({status:count.count>0?"ok":"empty",version:"0.2.2",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
+    return json({status:count.count>0?"ok":"empty",version:"0.3.0",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
    }
    await initAI(env.DB);
    const [base,extra]=await Promise.all([
