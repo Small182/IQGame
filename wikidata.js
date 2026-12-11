@@ -23,7 +23,7 @@ const templates=[
  entity("universities_country","Освіта","P17",1,"Q3918",28,"У якій країні розташований університет «{item}»?",6000),
  entity("stadiums","Спорт","P17",1,"Q483110",22,"У якій країні розташований стадіон «{item}»?",8000)
 ];
-const BOOTSTRAP_TARGET=4950, BATCH=30, FAST_BATCH=90;
+const BOOTSTRAP_TARGET=4950, BATCH=20, FAST_BATCH=30;
 async function tables(db){
  await initAI(db);
  await db.batch([
@@ -55,8 +55,8 @@ export async function importWikidata(env){
  const lookup=new Map(prior.map(x=>[x.template,x]));
  const counts=(await db.prepare("SELECT category,difficulty,COUNT(*) AS n FROM (SELECT category,difficulty FROM questions WHERE active=1 AND is_final=0 UNION ALL SELECT category,difficulty FROM ai_drafts WHERE approved=1) GROUP BY category,difficulty").all()).results;
  const bySlot=new Map(counts.map(x=>[x.category+":"+x.difficulty,x.n]));
- const eligible=templates.filter(x=>{const p=lookup.get(x.key);return !p?.updated_at||now-Date.parse(p.updated_at)> (fast?30:120)*60000;});
- if(!eligible.length)return 0;
+ const eligible=templates.filter(x=>{const p=lookup.get(x.key);if(!p?.updated_at)return true;const delay=p.last_status==="http_429"?120:p.last_status==="timeout"?60:fast?30:120;return now-Date.parse(p.updated_at)>=delay*60000;});
+ if(!eligible.length)return {status:"cooldown",added:0};
  const t=eligible.sort((a,b)=>{const pa=lookup.get(a.key),pb=lookup.get(b.key);const exhausted=x=>x?.last_status==="exhausted"?100000:0;return (exhausted(pa)+(bySlot.get(a.category+":"+a.difficulty)||0))-(exhausted(pb)+(bySlot.get(b.category+":"+b.difficulty)||0))||(pa?.updated_at||"").localeCompare(pb?.updated_at||"");})[0];
  const progress=lookup.get(t.key),offset=progress?.next_offset||0;
  const status=async(next,count,code)=>db.prepare("INSERT INTO wiki_progress(template,next_offset,imported,last_status,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(template) DO UPDATE SET next_offset=excluded.next_offset,imported=imported+excluded.imported,last_status=excluded.last_status,updated_at=excluded.updated_at").bind(t.key,next,count,code,stamp).run();
@@ -65,9 +65,9 @@ export async function importWikidata(env){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
  try{
   const r=await fetch("https://query.wikidata.org/sparql?query="+encodeURIComponent(query)+"&format=json",{headers:{Accept:"application/sparql-results+json","User-Agent":"IQGame/0.2 (https://github.com/Small182/IQGame) Wikidata trivia importer"},signal:controller.signal});
-  if(!r.ok){await status(offset,0,"http_"+r.status);return 0;}
+  if(!r.ok){await status(offset,0,"http_"+r.status);return {status:"http_"+r.status,added:0,template:t.key};}
   const data=await r.json(),rows=data.results?.bindings;
-  if(!Array.isArray(rows)){await status(offset,0,"invalid_response");return 0;}
+  if(!Array.isArray(rows)){await status(offset,0,"invalid_response");return {status:"invalid_response",added:0,template:t.key};}
   const [base,existing]=await Promise.all([db.prepare("SELECT question FROM questions WHERE category=?").bind(t.category).all(),db.prepare("SELECT question FROM ai_drafts WHERE category=?").bind(t.category).all()]);
   const seen=new Set([...base.results,...existing.results].map(x=>norm(x.question)));
   const records=convertRows(rows,t).filter(x=>{const n=norm(x.question);if(seen.has(n))return false;seen.add(n);return true;});
@@ -81,9 +81,9 @@ export async function importWikidata(env){
    changes=done[0].meta?.changes||0;
   }
   // Ukrainian labels may be absent; always advance the bounded page. Periodically cycle over the data.
-  await status(offset+batch>t.maxOffset?0:offset+batch,changes,offset+batch>t.maxOffset?"exhausted":"ok");
-  return changes;
- }catch(e){console.error("Wikidata import failed",String(e));await status(offset,0,"error");return 0;}finally{clearTimeout(timer);}
+  await status(offset+batch>t.maxOffset?0:offset+batch,changes,offset+batch>t.maxOffset?"exhausted":!rows.length?"no_uk_labels":!records.length?"filtered_or_duplicate":!changes?"already_imported":"ok");
+  return {status:changes?"ok":rows.length?"filtered_or_duplicate":"no_uk_labels",added:changes,template:t.key,received:rows.length};
+ }catch(e){console.error("Wikidata import failed",String(e));await status(offset,0,e?.name==="AbortError"?"timeout":"error");return {status:e?.name==="AbortError"?"timeout":"error",added:0,template:t.key};}finally{clearTimeout(timer);}
 }
 export async function wikiStatus(env){
  await tables(env.DB);
