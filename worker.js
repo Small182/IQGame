@@ -55,7 +55,7 @@ export default {
     await initBank(env.DB);
     const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM questions WHERE active=1").first();
     const stats=await aiStatus(env);
-    return json({status:count.count>0?"ok":"empty",version:"0.3.0",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
+    return json({status:count.count>0?"ok":"empty",version:"0.3.1",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
    }
    await initAI(env.DB);
    const [base,extra]=await Promise.all([
@@ -75,7 +75,11 @@ export default {
    return json({version:1,raw,finals},200,"public, max-age=300");
   }catch(err){const message=String(err);console.error("IQGame database unavailable",message);if(/no such table:\s*(?:main\.)?questions/i.test(message))return json({error:"database_schema_missing"},503);return json({error:"database_unavailable"},503);}
  },
- async scheduled(event,env,ctx){ctx.waitUntil((async()=>{try{await ensureSchema(env.DB);await initBank(env.DB);if(event.cron==="15,45 * * * *")await importWikidata(env);else await generateDrafts(env);}catch(e){console.error("Draft generation",String(e));}})());}
+ async scheduled(event,env,ctx){ctx.waitUntil((async()=>{try{await ensureSchema(env.DB);await initBank(env.DB);if(event.cron==="0 * * * *"){await generateDrafts(env);}else{
+ const n=await env.DB.prepare("SELECT COUNT(*) AS count FROM quiz_pool").first();
+ const minute=new Date(event.scheduledTime).getUTCMinutes();
+ if(n.count<4950||minute===15||minute===45)await importWikidata(env);
+ }}catch(e){console.error("Draft generation",String(e));}})());}
 };
 
 async function routeRoom(request,env,url){
