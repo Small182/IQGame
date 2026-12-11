@@ -115,7 +115,7 @@ export class GameRoom {
  case "buzz":this.reveal();break;
  case "answer":this.feedback(false,"Час вичерпано.");break;
  case "review":this.feedback(false,s.feedback.answer,true);break;
- case "feedback":if(s.feedback.correct||s.feedback.close||s.blocked.length===s.players.length)this.reveal();else this.buzzPhase();break;
+ case "feedback":if(s.feedback.correct||s.feedback.close)this.next();else if(s.blocked.length===s.players.length)this.reveal();else this.buzzPhase();break;
  case "reveal":this.next();break;
  case "finalwager":this.finalAnswerPhase();break;
  case "finalanswer":this.finalReview();break;
