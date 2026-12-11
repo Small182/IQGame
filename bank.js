@@ -80,5 +80,5 @@ export async function bankStatus(env){
  db.prepare("SELECT category,difficulty,COUNT(*) AS count FROM quiz_pool WHERE is_final=0 GROUP BY category,difficulty ORDER BY category,difficulty").all(),
  db.prepare("SELECT COUNT(*) AS count FROM player_questions").first()
  ]);
- return {target:TARGET,available:total.count,profileQuestionReservations:reserved.count,categories:byCategory.results,policy:"per_player_no_repeat"};
+ return {target:TARGET,initialTarget:4950,available:total.count,remainingToInitialTarget:Math.max(0,4950-total.count),initialTargetReached:total.count>=4950,profileQuestionReservations:reserved.count,categories:byCategory.results,policy:"per_player_no_repeat"};
 }
