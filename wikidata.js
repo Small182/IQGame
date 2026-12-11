@@ -1,11 +1,21 @@
 import {norm,initAI} from "./ai.js";
 // Source-backed templates, no model-generated facts. One bounded WDQS request per scheduled run.
+const entity=(key,category,property,difficulty,type,links,label,maxOffset)=>({key,category,property,difficulty,maxOffset,pattern:`?item wdt:P31 wd:${type}; wdt:${property} ?fact; wikibase:sitelinks ?links. FILTER(?links >= ${links}) FILTER NOT EXISTS { ?item wdt:${property} ?other. FILTER(?other != ?fact) }`,question:r=>label.replace("{item}",r.itemLabel.value),answer:r=>r.factLabel?.value});
 const templates=[
- {key:"elements",category:"Наука",property:"P246",difficulty:2,pattern:`?item wdt:P31 wd:Q11344; wdt:P246 ?fact. FILTER NOT EXISTS { ?item wdt:P246 ?other. FILTER(?other != ?fact) }`,question:r=>"Який хімічний елемент має символ "+r.fact.value+"?",answer:r=>r.itemLabel.value},
- {key:"capitals",category:"Географія",property:"P36",difficulty:1,pattern:`?item wdt:P463 wd:Q1065; wdt:P36 ?fact. FILTER NOT EXISTS { ?item wdt:P36 ?other. FILTER(?other != ?fact) }`,question:r=>"Яка столиця країни «"+r.itemLabel.value+"»?",answer:r=>r.factLabel?.value},
- {key:"paintings",category:"Мистецтво",property:"P170",difficulty:2,pattern:`?item wdt:P31 wd:Q3305213; wdt:P170 ?fact; wikibase:sitelinks ?links. FILTER(?links >= 25) FILTER NOT EXISTS { ?item wdt:P170 ?other. FILTER(?other != ?fact) }`,question:r=>"Хто створив картину «"+r.itemLabel.value+"»?",answer:r=>r.factLabel?.value}
-];
-const BATCH=12;
+ {key:"elements",category:"Наука",property:"P246",difficulty:2,maxOffset:120,pattern:`?item wdt:P31 wd:Q11344; wdt:P246 ?fact. FILTER NOT EXISTS { ?item wdt:P246 ?other. FILTER(?other != ?fact) }`,question:r=>"Який хімічний елемент має символ "+r.fact.value+"?",answer:r=>r.itemLabel.value},
+ {key:"capitals",category:"Географія",property:"P36",difficulty:1,maxOffset:210,pattern:`?item wdt:P463 wd:Q1065; wdt:P36 ?fact. FILTER NOT EXISTS { ?item wdt:P36 ?other. FILTER(?other != ?fact) }`,question:r=>"Яка столиця країни «"+r.itemLabel.value+"»?",answer:r=>r.factLabel?.value},
+ {key:"currencies",category:"Економіка",property:"P38",difficulty:1,maxOffset:210,pattern:`?item wdt:P463 wd:Q1065; wdt:P38 ?fact. FILTER NOT EXISTS { ?item wdt:P38 ?other. FILTER(?other != ?fact) }`,question:r=>"Яка офіційна валюта країни «"+r.itemLabel.value+"»?",answer:r=>r.factLabel?.value},
+ entity("paintings","Мистецтво","P170",2,"Q3305213",15,"Хто створив картину «{item}»?",6000),
+ entity("novels","Література","P50",1,"Q8261",12,"Хто написав роман «{item}»?",12000),
+ entity("films","Кіно","P57",1,"Q11424",18,"Хто режисер фільму «{item}»?",20000),
+ entity("operas","Музика","P86",2,"Q1344",10,"Хто написав музику до опери «{item}»?",4000),
+ entity("cities","Географія","P17",0,"Q515",28,"У якій країні розташоване місто «{item}»?",10000),
+ entity("mountains","Природа","P17",2,"Q8502",15,"У якій країні розташована гора «{item}»?",8000),
+ entity("universities","Освіта","P131",2,"Q3918",24,"У якому адміністративному регіоні розташований університет «{item}»?",4000),
+ entity("museums","Культура","P131",1,"Q33506",15,"Де розташований музей «{item}» (адміністративна одиниця)?",8000),
+ entity("olympics","Спорт","P276",1,"Q159821",12,"Де відбулися «{item}»?",1000)
+].filter(t=>!["universities","museums","olympics"].includes(t.key)); // avoid ambiguous administrative-location answers
+const BATCH=30;
 async function tables(db){
  await initAI(db);
  await db.batch([
@@ -29,7 +39,7 @@ export function convertRows(rows,t){
 }
 export async function importWikidata(env){
  const db=env.DB;await tables(db);
- const now=new Date(),t=templates[Math.floor(now.getTime()/7200000)%templates.length];
+ const now=new Date(),t=templates[Math.floor(now.getTime()/1800000)%templates.length];
  const progress=await db.prepare("SELECT next_offset FROM wiki_progress WHERE template=?").bind(t.key).first();
  const offset=progress?.next_offset||0,stamp=now.toISOString();
  const status=async(next,count,code)=>db.prepare("INSERT INTO wiki_progress(template,next_offset,imported,last_status,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(template) DO UPDATE SET next_offset=excluded.next_offset,imported=imported+excluded.imported,last_status=excluded.last_status,updated_at=excluded.updated_at").bind(t.key,next,count,code,stamp).run();
@@ -53,7 +63,7 @@ export async function importWikidata(env){
    const done=await db.batch(statements);changes=done.filter((_,i)=>i%2===0).reduce((n,x)=>n+(x.meta?.changes||0),0);
   }
   // Ukrainian labels may be absent; always advance the bounded page. Periodically cycle over the data.
-  await status(offset>= (t.key==="elements"?120:t.key==="capitals"?204:600)?0:offset+BATCH,changes,"ok");
+  await status(offset>=t.maxOffset?0:offset+BATCH,changes,"ok");
   return changes;
  }catch(e){console.error("Wikidata import failed",String(e));await status(offset,0,"error");return 0;}finally{clearTimeout(timer);}
 }
