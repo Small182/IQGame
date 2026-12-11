@@ -105,6 +105,7 @@ async function initReview(db){
 export async function reviewDrafts(env){
  await initAI(env.DB);await initReview(env.DB);
  const stamp=new Date().toISOString();
+ await env.DB.prepare("INSERT OR IGNORE INTO ai_review_queue(draft_id,generator,next_at) SELECT d.id,'legacy',? FROM ai_drafts d WHERE d.approved=0 AND NOT EXISTS(SELECT 1 FROM ai_review_queue q WHERE q.draft_id=d.id) LIMIT 10").bind(stamp).run();
  const first=await env.DB.prepare("SELECT generator FROM ai_review_queue WHERE status='pending' AND next_at<=? ORDER BY next_at LIMIT 1").bind(stamp).first();
  if(!first)return {status:"empty",approved:0};
  const rows=(await env.DB.prepare("SELECT d.id,d.category,d.difficulty,d.question,d.answers,d.wrong FROM ai_review_queue q JOIN ai_drafts d ON d.id=q.draft_id WHERE q.generator=? AND q.status='pending' AND q.next_at<=? AND d.approved=0 ORDER BY q.next_at LIMIT 10").bind(first.generator,stamp).all()).results;
@@ -119,6 +120,10 @@ export async function reviewDrafts(env){
  }
  const ok=new Set(accepted.filter(Number.isInteger));
  const good=JSON.stringify(rows.filter((q,i)=>ok.has(i)).map(q=>q.id));
+ if(first.generator==="legacy"){
+  await env.DB.prepare("UPDATE ai_review_queue SET generator=CASE WHEN draft_id IN (SELECT value FROM json_each(?)) THEN 'groq' ELSE generator END,status=CASE WHEN draft_id IN (SELECT value FROM json_each(?)) THEN 'pending' ELSE 'rejected' END,next_at=?,attempts=attempts+1 WHERE draft_id IN (SELECT value FROM json_each(?))").bind(good,good,stamp,ids).run();
+  return {status:"legacy_first_review",approved:0};
+ }
  const result=await env.DB.batch([
   env.DB.prepare("UPDATE ai_drafts SET approved=1 WHERE id IN (SELECT value FROM json_each(?)) AND approved=0").bind(good),
   env.DB.prepare("UPDATE ai_review_queue SET status=CASE WHEN draft_id IN (SELECT value FROM json_each(?)) THEN 'approved' ELSE 'rejected' END,attempts=attempts+1 WHERE draft_id IN (SELECT value FROM json_each(?))").bind(good,ids)
@@ -129,8 +134,9 @@ export async function reviewDrafts(env){
 export async function aiStatus(env){
  await initAI(env.DB);const day=new Date().toISOString().slice(0,10);
  const [u,d]=await Promise.all([env.DB.prepare("SELECT calls FROM ai_usage WHERE day=?").bind(day).first(),env.DB.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(approved),0) AS approved FROM ai_drafts").first()]);
- await providerTables(env.DB);
+ await providerTables(env.DB);await initReview(env.DB);
+ const queue=(await env.DB.prepare("SELECT status,COUNT(*) AS count FROM ai_review_queue GROUP BY status").all()).results;
  const p=await env.DB.prepare("SELECT provider,calls,successes,last_status FROM ai_provider_usage WHERE day=?").bind(day).all();
  const byName=Object.fromEntries(p.results.map(x=>[x.provider,x]));
- return {binding:!!env.AI,calls:u?.calls||0,callLimit:100,drafts:d.count,approved:d.approved,providers:Object.fromEntries(Object.entries(providers).map(([name,v])=>[name,{configured:!!env[v.key],model:v.model,callLimit:v.limit,calls:byName[name]?.calls||0,successes:byName[name]?.successes||0,status:byName[name]?.last_status||"not_tested"}]))};
+ return {binding:!!env.AI,calls:u?.calls||0,callLimit:100,drafts:d.count,approved:d.approved,reviewQueue:queue,providers:Object.fromEntries(Object.entries(providers).map(([name,v])=>[name,{configured:!!env[v.key],model:v.model,callLimit:v.limit,calls:byName[name]?.calls||0,successes:byName[name]?.successes||0,status:byName[name]?.last_status||"not_tested"}]))};
 }
