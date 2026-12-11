@@ -74,7 +74,7 @@ export default {
    return json({version:1,raw,finals},200,"public, max-age=300");
   }catch(err){const message=String(err);console.error("IQGame database unavailable",message);if(/no such table:\s*(?:main\.)?questions/i.test(message))return json({error:"database_schema_missing"},503);return json({error:"database_unavailable"},503);}
  },
- async scheduled(event,env,ctx){ctx.waitUntil((async()=>{try{await ensureSchema(env.DB);if(event.cron==="15 */2 * * *")await importWikidata(env);else await generateDrafts(env);}catch(e){console.error("Draft generation",String(e));}})());}
+ async scheduled(event,env,ctx){ctx.waitUntil((async()=>{try{await ensureSchema(env.DB);if(event.cron==="15,45 * * * *")await importWikidata(env);else await generateDrafts(env);}catch(e){console.error("Draft generation",String(e));}})());}
 };
 
 async function routeRoom(request,env,url){
