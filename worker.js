@@ -1,6 +1,6 @@
 import {importWikidata,wikiStatus} from "./wikidata.js";
 import {GameRoom} from "./room.js";
-import {generateDrafts,aiStatus} from "./ai.js";
+import {generateDrafts,aiStatus,initAI} from "./ai.js";
 export {GameRoom};
 // Immutable initial bank from migrations/0001_initial.sql. Only used if the table is absent.
 const initialStatements=[
@@ -48,7 +48,7 @@ export default {
     const stats=await aiStatus(env);
     return json({status:count.count>0?"ok":"empty",version:"0.2.2",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
    }
-   await wikiStatus(env);
+   await initAI(env.DB);
    const [base,extra]=await Promise.all([
     env.DB.prepare("SELECT category, difficulty, question, answers, is_final FROM questions WHERE active=1").all(),
     env.DB.prepare("SELECT category, difficulty, question, answers, 0 AS is_final FROM ai_drafts WHERE approved=1 LIMIT 5000").all()
