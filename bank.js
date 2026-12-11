@@ -14,9 +14,6 @@ export async function initBank(db){
  ]);
 }
 const notSeen="NOT EXISTS (SELECT 1 FROM player_questions h WHERE h.profile IN (SELECT value FROM json_each(?)) AND h.question_id=p.id)";
-async function candidates(db,profiles,category,difficulty,limit=16){
- return (await db.prepare("SELECT p.* FROM quiz_pool p WHERE p.is_final=0 AND p.category=? AND p.difficulty=? AND "+notSeen+" ORDER BY p.id LIMIT ?").bind(category,difficulty,JSON.stringify(profiles),limit).all()).results;
-}
 async function knownFingerprints(db,profiles,rows){
  const keys=[...new Set(rows.map(q=>norm(q.question)))];
  if(!keys.length)return new Set();
@@ -33,8 +30,8 @@ export async function reservePack(env,{profiles,rounds=1,difficulty="medium"}){
  const level=["easy","medium","hard"].indexOf(difficulty);
  // One query per category/level, batched to keep round trips small. Bound candidate count independent of bank size.
  const levels=level<0?[0,1,2]:[level];
- const stmts=cats.flatMap(cat=>levels.map(d=>db.prepare("SELECT p.* FROM quiz_pool p WHERE p.is_final=0 AND p.category=? AND p.difficulty=? AND "+notSeen+" ORDER BY p.id LIMIT 24").bind(cat,d,JSON.stringify(profiles))));
- if(stmts.length>90)throw Error("category_limit");
+ const stmts=cats.slice(0,24).map(cat=>db.prepare(levels.map(()=> "SELECT * FROM (SELECT p.* FROM quiz_pool p WHERE p.is_final=0 AND p.category=? AND p.difficulty=? AND "+notSeen+" ORDER BY p.id LIMIT 24)").join(" UNION ALL ")).bind(...levels.flatMap(d=>[cat,d,JSON.stringify(profiles)])));
+ if(!stmts.length)throw Error("bank_not_ready");
  const results=await db.batch(stmts),all=results.flatMap(x=>x.results);
  const seen=await knownFingerprints(db,profiles,all),groups=[],used=new Set(seen);
  for(const cat of cats){
@@ -57,11 +54,11 @@ export async function reservePack(env,{profiles,rounds=1,difficulty="medium"}){
  const matchId=crypto.randomUUID(),stamp=new Date().toISOString();
  // Single SQLite statement: either all profile/question pairs are reserved or none.
  // Concurrent starts cannot both claim the same question for the same profile.
- const result=await db.prepare(`WITH wanted AS (SELECT p.value AS profile,json_extract(q.value,'$.id') AS question_id,json_extract(q.value,'$.fingerprint') AS fingerprint FROM json_each(?) p CROSS JOIN json_each(?) q)
- INSERT INTO player_questions(profile,fingerprint,question_id,match_id,reserved_at)
- SELECT profile,fingerprint,question_id,?,? FROM wanted
- WHERE NOT EXISTS(SELECT 1 FROM wanted w JOIN player_questions h ON h.profile=w.profile AND h.fingerprint=w.fingerprint)
- RETURNING question_id`).bind(JSON.stringify(profiles),JSON.stringify(questions),matchId,stamp).all();
+ let result;
+ try{result=await db.prepare(`INSERT INTO player_questions(profile,fingerprint,question_id,match_id,reserved_at)
+ SELECT p.value,json_extract(q.value,'$.fingerprint'),json_extract(q.value,'$.id'),?,?
+ FROM json_each(?) p CROSS JOIN json_each(?) q RETURNING question_id`).bind(matchId,stamp,JSON.stringify(profiles),JSON.stringify(questions)).all();}
+ catch(e){if(/unique|constraint/i.test(String(e)))throw Error("bank_busy");throw e;}
  if(result.results.length!==profiles.length*questions.length)throw Error("bank_busy");
  return {groups,final,matchId};
 }
