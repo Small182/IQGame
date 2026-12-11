@@ -1,3 +1,4 @@
+import {starter} from "./starter.js";
 import {initAI,norm} from "./ai.js";
 export const TARGET=100000;
 const profilePattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -12,6 +13,16 @@ export async function initBank(db){
  db.prepare("CREATE INDEX IF NOT EXISTS bank_draft_category ON ai_drafts(approved,category,difficulty,id)"),
  db.prepare("CREATE VIEW IF NOT EXISTS quiz_pool AS SELECT id,category,difficulty,question,answers,'[]' AS wrong,is_final FROM questions WHERE active=1 UNION ALL SELECT 'ai-'||id,category,difficulty,question,answers,wrong,0 AS is_final FROM ai_drafts WHERE approved=1")
  ]);
+ await db.prepare("CREATE TABLE IF NOT EXISTS bank_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)").run();
+ const done=await db.prepare("SELECT value FROM bank_meta WHERE key='starter-v3'").first();
+ if(!done){
+  const chunks=[];
+  for(let i=0;i<starter.length;i+=75){
+   chunks.push(db.prepare("INSERT OR IGNORE INTO questions(id,category,position,difficulty,question,answers,is_final,active) SELECT json_extract(value,'$.id'),json_extract(value,'$.category'),json_extract(value,'$.position'),json_extract(value,'$.difficulty'),json_extract(value,'$.question'),json_extract(value,'$.answers'),0,1 FROM json_each(?)").bind(JSON.stringify(starter.slice(i,i+75))));
+  }
+  await db.batch([...chunks,db.prepare("INSERT OR IGNORE INTO bank_meta(key,value) VALUES('starter-v3','300')")]);
+ }
+
 }
 const notSeen="NOT EXISTS (SELECT 1 FROM player_questions h WHERE h.profile IN (SELECT value FROM json_each(?)) AND h.question_id=p.id)";
 async function knownFingerprints(db,profiles,rows){
