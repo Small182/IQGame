@@ -1,3 +1,4 @@
+import {importWikidata,wikiStatus} from "./wikidata.js";
 import {GameRoom} from "./room.js";
 import {generateDrafts,aiStatus} from "./ai.js";
 export {GameRoom};
@@ -35,30 +36,37 @@ export default {
   const url=new URL(request.url);
   if(!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
   if(url.pathname.startsWith("/api/rooms/"))return routeRoom(request,env,url);
-  if(!["/api/health","/api/questions","/api/ai/status"].includes(url.pathname)) return json({error:"not_found"},404);
+  if(!["/api/health","/api/questions","/api/ai/status","/api/wiki/status"].includes(url.pathname)) return json({error:"not_found"},404);
   if(request.method!=="GET")return json({error:"method_not_allowed"},405);
   if(!env.DB || typeof env.DB.prepare!=="function")return json({error:"database_binding_missing"},503);
   try{
    await ensureSchema(env.DB);
    if(url.pathname==="/api/ai/status")return json(await aiStatus(env));
+   if(url.pathname==="/api/wiki/status")return json(await wikiStatus(env));
    if(url.pathname==="/api/health"){
     const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM questions WHERE active=1").first();
-    return json({status:count.count>0?"ok":"empty",version:"0.2.0",questions:count.count,multiplayer:!!env.ROOMS,ai:!!env.AI},count.count>0?200:503);
+    const stats=await aiStatus(env);
+    return json({status:count.count>0?"ok":"empty",version:"0.2.2",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
    }
-   const {results}=await env.DB.prepare("SELECT category, position, question, answers, is_final FROM questions WHERE active=1 ORDER BY is_final, category, position, id LIMIT 2000").all();
+   await wikiStatus(env);
+   const [base,extra]=await Promise.all([
+    env.DB.prepare("SELECT category, difficulty, question, answers, is_final FROM questions WHERE active=1").all(),
+    env.DB.prepare("SELECT category, difficulty, question, answers, 0 AS is_final FROM ai_drafts WHERE approved=1 LIMIT 5000").all()
+   ]);
    const grouped=new Map(),finals=[];
-   for(const row of results){
+   for(const row of [...base.results,...extra.results]){
     if(row.is_final){finals.push([row.category,row.question,row.answers]);continue;}
-    if(!grouped.has(row.category)) grouped.set(row.category,new Map());
-    const slots=grouped.get(row.category);
-    if(row.position>=0&&row.position<15&&!slots.has(row.position))slots.set(row.position,[row.question,row.answers]);
+    if(!Number.isInteger(row.difficulty)||row.difficulty<0||row.difficulty>2)continue;
+    if(!grouped.has(row.category))grouped.set(row.category,[[],[],[]]);
+    grouped.get(row.category)[row.difficulty].push([row.question,row.answers]);
    }
-   const raw=Object.fromEntries([...grouped].filter(([,slots])=>slots.size===15).map(([cat,slots])=>[cat,Array.from({length:15},(_,i)=>slots.get(i))]));
+   const sample=arr=>{let a=[...arr];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a.slice(0,5);};
+   const raw=Object.fromEntries([...grouped].filter(([,groups])=>groups.every(g=>g.length>=5)).map(([cat,groups])=>[cat,groups.flatMap(sample)]));
    if(Object.keys(raw).length<10||!finals.length)return json({error:"bank_not_ready"},503);
    return json({version:1,raw,finals},200,"public, max-age=300");
   }catch(err){const message=String(err);console.error("IQGame database unavailable",message);if(/no such table:\s*(?:main\.)?questions/i.test(message))return json({error:"database_schema_missing"},503);return json({error:"database_unavailable"},503);}
  },
- async scheduled(event,env,ctx){ctx.waitUntil((async()=>{try{await ensureSchema(env.DB);await generateDrafts(env);}catch(e){console.error("Draft generation",String(e));}})());}
+ async scheduled(event,env,ctx){ctx.waitUntil((async()=>{try{await ensureSchema(env.DB);if(event.cron==="15 */2 * * *")await importWikidata(env);else await generateDrafts(env);}catch(e){console.error("Draft generation",String(e));}})());}
 };
 
 async function routeRoom(request,env,url){
