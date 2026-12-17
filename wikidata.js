@@ -57,11 +57,15 @@ export async function importWikidata(env){
  const bySlot=new Map(counts.map(x=>[x.category+":"+x.difficulty,x.n]));
  const eligible=templates.filter(x=>{const p=lookup.get(x.key);if(!p?.updated_at)return true;const delay=p.last_status==="http_429"?120:p.last_status==="timeout"?60:fast?30:120;return now-Date.parse(p.updated_at)>=delay*60000;});
  if(!eligible.length)return {status:"cooldown",added:0};
- const t=eligible.sort((a,b)=>{const pa=lookup.get(a.key),pb=lookup.get(b.key);const exhausted=x=>x?.last_status==="exhausted"?100000:0;return (exhausted(pa)+(bySlot.get(a.category+":"+a.difficulty)||0))-(exhausted(pb)+(bySlot.get(b.category+":"+b.difficulty)||0))||(pa?.updated_at||"").localeCompare(pb?.updated_at||"");})[0];
+ const t=eligible.sort((a,b)=>{const pa=lookup.get(a.key),pb=lookup.get(b.key);const exhausted=x=>x?.last_status==="exhausted"?100000:x?.last_status==="timeout"||x?.last_status==="http_429"?1000:0;return (exhausted(pa)+(bySlot.get(a.category+":"+a.difficulty)||0))-(exhausted(pb)+(bySlot.get(b.category+":"+b.difficulty)||0))||(pa?.updated_at||"").localeCompare(pb?.updated_at||"");})[0];
  const progress=lookup.get(t.key),offset=progress?.next_offset||0;
  const status=async(next,count,code)=>db.prepare("INSERT INTO wiki_progress(template,next_offset,imported,last_status,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(template) DO UPDATE SET next_offset=excluded.next_offset,imported=imported+excluded.imported,last_status=excluded.last_status,updated_at=excluded.updated_at").bind(t.key,next,count,code,stamp).run();
+ // Bound the candidate scan before the expensive uniqueness and Ukrainian-label filters.
+ // The outer check still excludes entities with multiple different answers.
+ const multiFactFilter="FILTER NOT EXISTS { ?item wdt:"+t.property+" ?other. FILTER(?other != ?fact) }";
+ const candidatePattern=t.pattern.replace(multiFactFilter,"");
  const query=`PREFIX wd: <http://www.wikidata.org/entity/> PREFIX wdt: <http://www.wikidata.org/prop/direct/> PREFIX wikibase: <http://wikiba.se/ontology#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
- SELECT ?item ?itemLabel ?fact ?factLabel WHERE { { SELECT DISTINCT ?item ?fact WHERE { ${t.pattern} } ORDER BY ?item ?fact LIMIT ${batch} OFFSET ${offset} } ?item rdfs:label ?itemLabel. FILTER(LANG(?itemLabel)="uk") OPTIONAL { ?fact rdfs:label ?factLabel. FILTER(LANG(?factLabel)="uk") } } ORDER BY ?item ?fact`;
+ SELECT ?item ?itemLabel ?fact ?factLabel WHERE { { SELECT ?item ?fact WHERE { ${candidatePattern} } LIMIT ${batch} OFFSET ${offset} } ${multiFactFilter} ?item rdfs:label ?itemLabel. FILTER(LANG(?itemLabel)="uk") OPTIONAL { ?fact rdfs:label ?factLabel. FILTER(LANG(?factLabel)="uk") } } ORDER BY ?item ?fact`;
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
  try{
   const r=await fetch("https://query.wikidata.org/sparql?query="+encodeURIComponent(query)+"&format=json",{headers:{Accept:"application/sparql-results+json","User-Agent":"IQGame/0.2 (https://github.com/Small182/IQGame) Wikidata trivia importer"},signal:controller.signal});

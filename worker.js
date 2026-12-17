@@ -56,7 +56,7 @@ export default {
     await initBank(env.DB);
     const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM questions WHERE active=1").first();
     const stats=await aiStatus(env);
-    return json({status:count.count>0?"ok":"empty",version:"0.3.2",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
+    return json({status:count.count>0?"ok":"empty",version:"0.3.3",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
    }
    await initAI(env.DB);
    const [base,extra]=await Promise.all([
@@ -109,8 +109,11 @@ async function runScheduled(event,env){
  let result={status:"ok",added:0};
  try{
   await ensureSchema(db);await initAI(db);
-  if(job==="generate"){const drafts=await generateDrafts(env);result={status:drafts?"drafts_created":"no_new_drafts",added:0,drafts};}
-  else if(job==="review"){const review=await reviewDrafts(env);result={status:review.status,added:review.approved};}
+  if(job==="generate"){const stats=await aiStatus(env);
+   if((stats.reviewQueue.find(q=>q.status==="pending")?.count||0)>=100){
+    const review=await reviewDrafts(env);result={...review,status:"backlog_"+review.status,added:review.approved};
+   }else{const drafts=await generateDrafts(env);result={status:drafts?"drafts_created":"no_new_drafts",added:0,drafts};}}
+  else if(job==="review"){const review=await reviewDrafts(env);result={...review,added:review.approved};}
   else{
    const n=await db.prepare("SELECT (SELECT COUNT(*) FROM questions WHERE active=1)+(SELECT COUNT(*) FROM ai_drafts WHERE approved=1) AS count").first();
    const minute=new Date(event.scheduledTime).getUTCMinutes();
