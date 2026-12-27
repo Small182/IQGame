@@ -36,6 +36,7 @@ export default {
  async fetch(request,env){
   const url=new URL(request.url);
   if(!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+  if(url.pathname.startsWith("/api/buzzer/"))return routeBuzzer(request,env,url);
   if(url.pathname.startsWith("/api/rooms/"))return routeRoom(request,env,url);
   if(url.pathname==="/api/bank/match"){
    if(request.method!=="POST")return json({error:"method_not_allowed"},405);
@@ -121,4 +122,18 @@ async function runScheduled(event,env){
   }
  }catch(e){const msg=String(e);console.error("Bank job "+job,msg);result={status:"error",added:0,reason:/quota|limit|exceed/i.test(msg)?"resource_limit":/D1|SQL/i.test(msg)?"database_error":"job_error"};}
  await db.prepare("UPDATE bank_jobs SET finished_at=?,status=?,added=?,detail=? WHERE job=? AND started_at=?").bind(new Date().toISOString(),result.status,result.added||0,JSON.stringify(result),job,started).run();
+}
+
+async function routeBuzzer(request,env,url){
+ if(!env.ROOMS)return json({error:"rooms_binding_missing"},503);
+ const origin=request.headers.get("Origin");if(origin&&origin!==url.origin)return json({error:"origin_not_allowed"},403);
+ if(url.pathname==="/api/buzzer/create"){
+  if(request.method!=="POST")return json({error:"method_not_allowed"},405);
+  const code=crypto.randomUUID().replace(/-/g,"").slice(0,8).toUpperCase();
+  url.pathname="/api/buzzer/"+code+"/create";
+  return env.ROOMS.get(env.ROOMS.idFromName("buzzer:"+code)).fetch(new Request(url,request));
+ }
+ const match=url.pathname.match(/^\/api\/buzzer\/([A-F0-9]{8})\/(join|socket)$/);
+ if(!match)return json({error:"not_found"},404);
+ return env.ROOMS.get(env.ROOMS.idFromName("buzzer:"+match[1])).fetch(request);
 }

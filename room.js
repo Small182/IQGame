@@ -1,3 +1,4 @@
+import {BuzzerRoom} from "./buzzer-room.js";
 import {judge,exact} from "./ai.js";
 import {reservePack,validProfile} from "./bank.js";
 const pick=a=>a[Math.floor(Math.random()*a.length)];
@@ -5,13 +6,14 @@ const shuffle=a=>[...a].map(x=>[Math.random(),x]).sort((a,b)=>a[0]-b[0]).map(x=>
 const json=(x,status=200)=>Response.json(x,{status,headers:{"Cache-Control":"no-store"}});
 const odds={easy:.35,medium:.6,hard:.83},H=3600000;
 export class GameRoom {
- constructor(ctx,env){this.ctx=ctx;this.env=env;this.s=null;this.queue=Promise.resolve();ctx.blockConcurrencyWhile(async()=>{this.s=await ctx.storage.get("room")||null;});}
+ constructor(ctx,env){this.ctx=ctx;this.env=env;this.buzzer=new BuzzerRoom(ctx);this.s=null;this.queue=Promise.resolve();ctx.blockConcurrencyWhile(async()=>{this.s=await ctx.storage.get("room")||null;});}
  serial(fn){let p=this.queue.then(fn,fn);this.queue=p.catch(()=>{});return p;}
  fetch(req){return this.serial(()=>this.handle(req));}
  player(id){return this.s?.players.find(p=>p.id===id);}
  send(ws,x){try{ws.send(JSON.stringify(x))}catch{}}
  async handle(req){
  let path=new URL(req.url).pathname;
+ if(path.startsWith('/api/buzzer/'))return this.buzzer.handle(req);
  if(path.endsWith("/socket")){
   if(req.headers.get("Upgrade")?.toLowerCase()!=="websocket")return json({error:"websocket_required"},426);
   if(!this.s)return json({error:"room_not_found"},404);
@@ -43,6 +45,7 @@ export class GameRoom {
  }
  webSocketMessage(ws,message){return this.serial(async()=>{
  try{
+ if(ws.deserializeAttachment()?.buzzer)return await this.buzzer.message(ws,message);
  if(typeof message!=="string"||message.length>2000)return;
  let b=JSON.parse(message);if(!this.s){this.send(ws,{type:"error",error:"room_not_found"});return;}
  let id=ws.deserializeAttachment()?.id;
@@ -56,7 +59,7 @@ export class GameRoom {
  });}
  webSocketClose(ws){try{ws.close(1000,"Closed")}catch{}}
  webSocketError(ws){try{ws.close(1011,"Error")}catch{}}
- alarm(){return this.serial(()=>this.advance());}
+ alarm(){return this.serial(()=>this.s?this.advance():this.buzzer.expire());}
  phase(p,ms,msg){let s=this.s;s.phase=p;s.deadline=Date.now()+ms;s.botAt=null;s.message=msg;}
  async start(b){
  let s=this.s,humans=s.players.filter(p=>p.type==="human"),bots=Math.max(0,Math.min(4-humans.length,Math.floor(Number(b.bots)||0)));
