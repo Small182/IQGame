@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import {ControllerRoom} from '../controller-room.js';
+let storage={};let sockets=[];const ctx={storage:{get:async k=>structuredClone(storage[k]),put:async(k,v)=>{storage[k]=structuredClone(v)},setAlarm:async()=>{}},getWebSockets:()=>sockets};
+const room=new ControllerRoom(ctx);
+const url='https://example.com/api/controllers/12345678/';
+const post=(action,body)=>room.handle(new Request(url+action,{method:'POST',body:JSON.stringify(body)}));
+const names=[{slot:0,name:'Денис',type:'human'},{slot:1,name:'Другий',type:'human'},{slot:2,name:'Бот',type:'bot'}];
+const host=await(await post('create',{players:names})).json();
+const a=await(await post('join',{slot:0})).json(),b=await(await post('join',{slot:1})).json();
+assert.equal((await post('join',{slot:1})).status,409);assert.equal((await post('join',{slot:2})).status,400);
+const get=async()=> (await (await room.handle(new Request(url+'lobby'))).json()).players;
+assert.equal((await get()).length,2);
+function socket(){return{a:{controller:true,role:null},deserializeAttachment(){return this.a},serializeAttachment(a){this.a=a},send(s){this.last=JSON.parse(s)}}}
+const h=socket(),x=socket(),y=socket();sockets.push(h,x,y);
+const msg=(w,b)=>room.message(w,JSON.stringify(b));
+await msg(h,{type:'auth',token:host.token});await msg(x,{type:'auth',token:a.token});await msg(y,{type:'auth',token:b.token});
+assert.equal(h.last.players.filter(p=>p.type==='human'&&p.online).length,2);
+await msg(x,{type:'buzz',epoch:'a'});assert.equal(storage.controller.winner,null);
+await msg(h,{type:'open',epoch:'a',allowed:[0,1,2]});assert.equal(x.last.phase,'buzz');
+await msg(y,{type:'buzz',epoch:'a'});await msg(x,{type:'buzz',epoch:'a'});await msg(h,{type:'claim',epoch:'a',slot:2});assert.equal(h.last.winner,1);
+await msg(h,{type:'open',epoch:'a',allowed:[0,1]});assert.equal(storage.controller.winner,1);
+await msg(h,{type:'close',epoch:'a'});assert.equal(x.last.phase,'waiting');
+await msg(h,{type:'open',epoch:'b',allowed:[0,2]});await msg(y,{type:'buzz',epoch:'b'});await msg(x,{type:'buzz',epoch:'a'});assert.equal(storage.controller.winner,null);
+await msg(h,{type:'claim',epoch:'b',slot:2});assert.equal(storage.controller.winner,2);
+await msg(h,{type:'end'});assert.equal(x.last.phase,'ended');
+console.log('PASS: host room, two independent player remotes, no lobby buzz, first-winner lock, host/bot races, stale and blocked signals, next question, game end');

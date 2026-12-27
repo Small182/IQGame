@@ -36,6 +36,7 @@ export default {
  async fetch(request,env){
   const url=new URL(request.url);
   if(!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+  if(url.pathname.startsWith("/api/controllers/"))return routeControllers(request,env,url);
   if(url.pathname.startsWith("/api/buzzer/"))return routeBuzzer(request,env,url);
   if(url.pathname.startsWith("/api/rooms/"))return routeRoom(request,env,url);
   if(url.pathname==="/api/bank/match"){
@@ -57,7 +58,7 @@ export default {
     await initBank(env.DB);
     const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM questions WHERE active=1").first();
     const stats=await aiStatus(env);
-    return json({status:count.count>0?"ok":"empty",version:"0.3.3",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
+    return json({status:count.count>0?"ok":"empty",version:"0.3.4",questions:count.count+stats.approved,multiplayer:!!env.ROOMS,ai:!!env.AI,wikidata:true},count.count>0?200:503);
    }
    await initAI(env.DB);
    const [base,extra]=await Promise.all([
@@ -136,4 +137,18 @@ async function routeBuzzer(request,env,url){
  const match=url.pathname.match(/^\/api\/buzzer\/([A-F0-9]{8})\/(join|socket|leave)$/);
  if(!match)return json({error:"not_found"},404);
  return env.ROOMS.get(env.ROOMS.idFromName("buzzer:"+match[1])).fetch(request);
+}
+
+async function routeControllers(request,env,url){
+ if(!env.ROOMS)return json({error:"rooms_binding_missing"},503);
+ const origin=request.headers.get("Origin");if(origin&&origin!==url.origin)return json({error:"origin_not_allowed"},403);
+ if(url.pathname==="/api/controllers/create"){
+  if(request.method!=="POST")return json({error:"method_not_allowed"},405);
+  const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%90000000+10000000);
+  url.pathname="/api/controllers/"+code+"/create";
+  return env.ROOMS.get(env.ROOMS.idFromName("controller:"+code)).fetch(new Request(url,request));
+ }
+ const match=url.pathname.match(/^\/api\/controllers\/([0-9]{8})\/(lobby|join|socket|leave)$/);
+ if(!match)return json({error:"not_found"},404);
+ return env.ROOMS.get(env.ROOMS.idFromName("controller:"+match[1])).fetch(request);
 }

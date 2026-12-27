@@ -1,3 +1,4 @@
+import {ControllerRoom} from "./controller-room.js";
 import {BuzzerRoom} from "./buzzer-room.js";
 import {judge,exact} from "./ai.js";
 import {reservePack,validProfile} from "./bank.js";
@@ -6,13 +7,14 @@ const shuffle=a=>[...a].map(x=>[Math.random(),x]).sort((a,b)=>a[0]-b[0]).map(x=>
 const json=(x,status=200)=>Response.json(x,{status,headers:{"Cache-Control":"no-store"}});
 const odds={easy:.35,medium:.6,hard:.83},H=3600000;
 export class GameRoom {
- constructor(ctx,env){this.ctx=ctx;this.env=env;this.buzzer=new BuzzerRoom(ctx);this.s=null;this.queue=Promise.resolve();ctx.blockConcurrencyWhile(async()=>{this.s=await ctx.storage.get("room")||null;});}
+ constructor(ctx,env){this.ctx=ctx;this.env=env;this.buzzer=new BuzzerRoom(ctx);this.controllers=new ControllerRoom(ctx);this.s=null;this.queue=Promise.resolve();ctx.blockConcurrencyWhile(async()=>{this.s=await ctx.storage.get("room")||null;});}
  serial(fn){let p=this.queue.then(fn,fn);this.queue=p.catch(()=>{});return p;}
  fetch(req){return this.serial(()=>this.handle(req));}
  player(id){return this.s?.players.find(p=>p.id===id);}
  send(ws,x){try{ws.send(JSON.stringify(x))}catch{}}
  async handle(req){
  let path=new URL(req.url).pathname;
+ if(path.startsWith('/api/controllers/'))return this.controllers.handle(req);
  if(path.startsWith('/api/buzzer/'))return this.buzzer.handle(req);
  if(path.endsWith("/socket")){
   if(req.headers.get("Upgrade")?.toLowerCase()!=="websocket")return json({error:"websocket_required"},426);
@@ -45,6 +47,7 @@ export class GameRoom {
  }
  webSocketMessage(ws,message){return this.serial(async()=>{
  try{
+ if(ws.deserializeAttachment()?.controller)return await this.controllers.message(ws,message);
  if(ws.deserializeAttachment()?.buzzer)return await this.buzzer.message(ws,message);
  if(typeof message!=="string"||message.length>2000)return;
  let b=JSON.parse(message);if(!this.s){this.send(ws,{type:"error",error:"room_not_found"});return;}
@@ -57,9 +60,9 @@ export class GameRoom {
  await this.action(id,b);
  }catch(e){console.error("Room",String(e));this.send(ws,{type:"error",error:["bank_not_ready","bank_busy"].includes(e?.message)?e.message:"action_failed"});}
  });}
- webSocketClose(ws){try{ws.close(1000,"Closed")}catch{}}
+ webSocketClose(ws){if(ws.deserializeAttachment()?.controller)return this.serial(async()=>{try{ws.close(1000,"Closed")}catch{}await this.controllers.disconnected(ws);});try{ws.close(1000,"Closed")}catch{}}
  webSocketError(ws){try{ws.close(1011,"Error")}catch{}}
- alarm(){return this.serial(()=>this.s?this.advance():this.buzzer.expire());}
+ alarm(){return this.serial(async()=>{if(this.s)return this.advance();if(!await this.controllers.expire())return this.buzzer.expire();});}
  phase(p,ms,msg){let s=this.s;s.phase=p;s.deadline=Date.now()+ms;s.botAt=null;s.message=msg;}
  async start(b){
  let s=this.s,humans=s.players.filter(p=>p.type==="human"),bots=Math.max(0,Math.min(4-humans.length,Math.floor(Number(b.bots)||0)));

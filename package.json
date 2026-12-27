@@ -1,10 +1,10 @@
 {
   "name": "iqgame",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node -e \"const fs=require('node:fs');fs.mkdirSync('dist',{recursive:true});for(const f of ['index.html','online.html','buzzer.html'])fs.copyFileSync(f,'dist/'+f)\"",
+    "build": "node -e \"const fs=require('node:fs');fs.mkdirSync('dist',{recursive:true});for(const f of ['index.html','online.html','buzzer.html','standalone-buzzer.html'])fs.copyFileSync(f,'dist/'+f)\"",
     "deploy": "npm run build && wrangler deploy && wrangler d1 migrations apply DB --remote",
     "dev": "npm run build && wrangler dev",
     "db:local": "wrangler d1 migrations apply DB --local"
