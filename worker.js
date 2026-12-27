@@ -129,11 +129,11 @@ async function routeBuzzer(request,env,url){
  const origin=request.headers.get("Origin");if(origin&&origin!==url.origin)return json({error:"origin_not_allowed"},403);
  if(url.pathname==="/api/buzzer/create"){
   if(request.method!=="POST")return json({error:"method_not_allowed"},405);
-  const code=crypto.randomUUID().replace(/-/g,"").slice(0,8).toUpperCase();
+  const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%90000000+10000000);
   url.pathname="/api/buzzer/"+code+"/create";
   return env.ROOMS.get(env.ROOMS.idFromName("buzzer:"+code)).fetch(new Request(url,request));
  }
- const match=url.pathname.match(/^\/api\/buzzer\/([A-F0-9]{8})\/(join|socket)$/);
+ const match=url.pathname.match(/^\/api\/buzzer\/([A-F0-9]{8})\/(join|socket|leave)$/);
  if(!match)return json({error:"not_found"},404);
  return env.ROOMS.get(env.ROOMS.idFromName("buzzer:"+match[1])).fetch(request);
 }

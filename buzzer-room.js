@@ -17,6 +17,13 @@ export class BuzzerRoom{
   }
   if(request.method!=="POST")return json({error:"method_not_allowed"},405);
   let b;try{const t=await request.text();if(t.length>500)return json({error:"too_large"},413);b=JSON.parse(t);}catch{return json({error:"bad_json"},400);}
+  if(action==="leave"){
+   if(!s)return json({ok:true});
+   const player=s.players.find(p=>p.token===b?.token);if(!player)return json({error:"invalid_token"},403);
+   s.players=s.players.filter(p=>p.id!==player.id);s.winner=null;s.round++;await this.save(s);
+   for(const ws of this.ctx.getWebSockets())if(ws.deserializeAttachment()?.id===player.id)try{ws.close(1000,"Left room")}catch{}
+   return json({ok:true});
+  }
   const name=typeof b?.name==="string"?b.name.trim().slice(0,24):"";
   if(!name)return json({error:"name_required"},400);
   if(action==="create"){if(s)return json({error:"room_exists"},409);s={code,players:[],round:1,winner:null,expires:Date.now()+TTL};}
